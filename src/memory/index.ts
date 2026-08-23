@@ -38,16 +38,66 @@ interface KnowledgeGraph {
   relations: Relation[];
 }
 
+function extraJsonPosition(error: unknown): number | null {
+  if (!(error instanceof SyntaxError)) {
+    return null;
+  }
+  const match = /after JSON at position\s+(\d+)/i.exec(error.message);
+  return match ? Number(match[1]) : null;
+}
+
+function parseMemoryLine(line: string, lineNumber: number): Array<Record<string, unknown>> {
+  const records: Array<Record<string, unknown>> = [];
+  let remaining = line.trim();
+
+  while (remaining.length > 0) {
+    try {
+      const parsed = JSON.parse(remaining);
+      if (parsed && typeof parsed === "object") {
+        records.push(parsed as Record<string, unknown>);
+      }
+      break;
+    } catch (error) {
+      const cut = extraJsonPosition(error);
+      if (cut === null || cut <= 0) {
+        console.error(
+          `Memory store: skipped malformed record on line ${lineNumber}: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+        break;
+      }
+      try {
+        const parsed = JSON.parse(remaining.slice(0, cut));
+        if (parsed && typeof parsed === "object") {
+          records.push(parsed as Record<string, unknown>);
+        }
+        remaining = remaining.slice(cut).trim();
+      } catch (inner) {
+        console.error(
+          `Memory store: skipped malformed record on line ${lineNumber}: ${
+            inner instanceof Error ? inner.message : String(inner)
+          }`
+        );
+        break;
+      }
+    }
+  }
+
+  return records;
+}
+
 // The KnowledgeGraphManager class contains all operations to interact with the knowledge graph
 class KnowledgeGraphManager {
   private async loadGraph(): Promise<KnowledgeGraph> {
     try {
       const data = await fs.readFile(MEMORY_FILE_PATH, "utf-8");
       const lines = data.split("\n").filter(line => line.trim() !== "");
-      return lines.reduce((graph: KnowledgeGraph, line) => {
-        const item = JSON.parse(line);
-        if (item.type === "entity") graph.entities.push(item as Entity);
-        if (item.type === "relation") graph.relations.push(item as Relation);
+      return lines.reduce((graph: KnowledgeGraph, line, index) => {
+        for (const item of parseMemoryLine(line, index + 1)) {
+          if (item.type === "entity") graph.entities.push(item as unknown as Entity);
+          if (item.type === "relation") graph.relations.push(item as unknown as Relation);
+        }
         return graph;
       }, { entities: [], relations: [] });
     } catch (error) {
@@ -63,7 +113,15 @@ class KnowledgeGraphManager {
       ...graph.entities.map(e => JSON.stringify({ type: "entity", ...e })),
       ...graph.relations.map(r => JSON.stringify({ type: "relation", ...r })),
     ];
-    await fs.writeFile(MEMORY_FILE_PATH, lines.join("\n"));
+    const payload = lines.length ? `${lines.join("\n")}\n` : "";
+    const tempPath = `${MEMORY_FILE_PATH}.${process.pid}.tmp`;
+    await fs.writeFile(tempPath, payload, "utf-8");
+    try {
+      await fs.rename(tempPath, MEMORY_FILE_PATH);
+    } catch (error) {
+      await fs.unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
   }
 
   async createEntities(entities: Entity[]): Promise<Entity[]> {
@@ -89,6 +147,12 @@ class KnowledgeGraphManager {
   async addObservations(observations: { entityName: string; contents: string[] }[]): Promise<{ entityName: string; addedObservations: string[] }[]> {
     const graph = await this.loadGraph();
     const results = observations.map(o => {
+      if (!o || typeof o.entityName !== "string" || o.entityName.length === 0) {
+        throw new Error('add_observations items require "entityName" as a non-empty string');
+      }
+      if (!Array.isArray(o.contents)) {
+        throw new Error(`add_observations item for "${o.entityName}" requires "contents" as an array`);
+      }
       const entity = graph.entities.find(e => e.name === o.entityName);
       if (!entity) {
         throw new Error(`Entity with name ${o.entityName} not found`);
@@ -184,6 +248,21 @@ class KnowledgeGraphManager {
 }
 
 const knowledgeGraphManager = new KnowledgeGraphManager();
+
+function requireArray<T>(value: unknown, toolName: string, field: string): T[] {
+  if (!Array.isArray(value)) {
+    const received = value === undefined ? "undefined" : typeof value;
+    throw new Error(`${toolName} requires "${field}" as an array (received ${received})`);
+  }
+  return value as T[];
+}
+
+function requireString(value: unknown, toolName: string, field: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`${toolName} requires "${field}" as a non-empty string`);
+  }
+  return value;
+}
 
 
 // The server instance and tools exposed to Claude
@@ -386,24 +465,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   switch (name) {
     case "create_entities":
-      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.createEntities(args.entities as Entity[]), null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.createEntities(requireArray<Entity>(args.entities, name, "entities")), null, 2) }] };
     case "create_relations":
-      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.createRelations(args.relations as Relation[]), null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.createRelations(requireArray<Relation>(args.relations, name, "relations")), null, 2) }] };
     case "add_observations":
-      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.addObservations(args.observations as { entityName: string; contents: string[] }[]), null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.addObservations(requireArray<{ entityName: string; contents: string[] }>(args.observations, name, "observations")), null, 2) }] };
     case "delete_entities":
-      await knowledgeGraphManager.deleteEntities(args.entityNames as string[]);
+      await knowledgeGraphManager.deleteEntities(requireArray<string>(args.entityNames, name, "entityNames"));
       return { content: [{ type: "text", text: "Entities deleted successfully" }] };
     case "delete_observations":
-      await knowledgeGraphManager.deleteObservations(args.deletions as { entityName: string; observations: string[] }[]);
+      await knowledgeGraphManager.deleteObservations(requireArray<{ entityName: string; observations: string[] }>(args.deletions, name, "deletions"));
       return { content: [{ type: "text", text: "Observations deleted successfully" }] };
     case "delete_relations":
-      await knowledgeGraphManager.deleteRelations(args.relations as Relation[]);
+      await knowledgeGraphManager.deleteRelations(requireArray<Relation>(args.relations, name, "relations"));
       return { content: [{ type: "text", text: "Relations deleted successfully" }] };
     case "search_nodes":
-      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.searchNodes(args.query as string), null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.searchNodes(requireString(args.query, name, "query")), null, 2) }] };
     case "open_nodes":
-      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.openNodes(args.names as string[]), null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(await knowledgeGraphManager.openNodes(requireArray<string>(args.names, name, "names")), null, 2) }] };
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
