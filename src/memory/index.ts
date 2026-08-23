@@ -197,16 +197,18 @@ class KnowledgeGraphManager {
     return this.loadGraph();
   }
 
-  // Very basic search function
   async searchNodes(query: string): Promise<KnowledgeGraph> {
     const graph = await this.loadGraph();
-    
-    // Filter entities
-    const filteredEntities = graph.entities.filter(e => 
-      e.name.toLowerCase().includes(query.toLowerCase()) ||
-      e.entityType.toLowerCase().includes(query.toLowerCase()) ||
-      e.observations.some(o => o.toLowerCase().includes(query.toLowerCase()))
-    );
+    const needle = query.trim().toLowerCase();
+    const tokens = needle.split(/\s+/).filter(token => token.length >= 2);
+
+    const filteredEntities = graph.entities.filter(e => {
+      const blob = [e.name, e.entityType, ...e.observations].join("\n").toLowerCase();
+      if (blob.includes(needle)) {
+        return true;
+      }
+      return tokens.length > 0 && tokens.every(token => blob.includes(token));
+    });
   
     // Create a Set of filtered entity names for quick lookup
     const filteredEntityNames = new Set(filteredEntities.map(e => e.name));
