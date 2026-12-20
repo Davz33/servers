@@ -23,11 +23,33 @@ Facilitates a detailed, step-by-step thinking process for problem-solving and an
 - `totalThoughts` (integer): Estimated total thoughts needed
 - `isRevision` (boolean, optional): Whether this revises previous thinking
 - `revisesThought` (integer, optional): Which thought is being reconsidered
+- `rev` / `supersedesThought` (integer, optional): Aliases for `revisesThought`
 - `branchFromThought` (integer, optional): Branching point thought number
 - `branchId` (string, optional): Branch identifier
 - `needsMoreThoughts` (boolean, optional): If more thoughts are needed
+- `gist` (string, recommended): Short log/eval summary; server derives from `thought` if omitted
+- `tags` (string[], optional): Labels for analytics (e.g. `closure`, `revision`)
+- `phase` (string, optional): Step label (e.g. `deepening`, `closure`) instead of parsing prose
 
-## Usage
+**Server responses** include `gist`, `qualityHints` (e.g. template overlap), and `branchClosureOk` on the last thought of a branch.
+
+**Validation:** `revisesThought` must be ≤ `thoughtNumber` and must refer to a thought already recorded on that branch.
+
+**Branch closure:** On the final thought of a branch, use verdict/hypothesis language in `thought` or set `phase: "closure"`.
+
+**Branch grid (protocol v2 — default):** Repeat the same `branchId` for each step in a chain (`thoughtNumber` 1…N per branch, `totalThoughts` = branch depth). Only the first step needs `branchFromThought` (usually `1`). The server returns `protocolVersion: 2`, `branchDepths`, and `branchThoughtCount`.
+
+**Environment:**
+- `DISABLE_THOUGHT_LOGGING=true` — suppress stderr thought boxes
+- `SEQUENTIAL_THINKING_STRICT=true` — reject thoughts with heavy template boilerplate markers
+
+### sequentialthinking
+
+Facilitates a detailed, step-by-step thinking process for problem-solving and analysis.
+
+(Legacy tool name in some docs: `sequential_thinking`. This package registers **`sequentialthinking`**.)
+
+**Inputs:** (same as above)
 
 The Sequential Thinking tool is designed for:
 - Breaking down complex problems into steps
